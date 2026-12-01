@@ -1,10 +1,10 @@
 [Setup]
 AppName=NMR 13C Predictor
-AppVersion=0.5
+AppVersion=0.6
 AppPublisher=Open Source Chemistry
 DefaultDirName={autopf}\NMR_Predictor
 DefaultGroupName=NMR Predictor
-OutputBaseFilename=NMR_App_Setup_v0.5
+OutputBaseFilename=NMR_App_Setup_v0.6
 Compression=lzma2
 SolidCompression=yes
 ArchitecturesInstallIn64BitMode=x64

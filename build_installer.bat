@@ -31,6 +31,15 @@ if not exist "%OUTPUT_DIR%" (
     mkdir "%OUTPUT_DIR%"
 )
 
+:: Check for portable_python
+if not exist "portable_python" (
+    echo [WARNING] 'portable_python' directory not found!
+    echo The installer will be created without a Python environment.
+    echo Please run 'create_portable_python.bat' first if you want a standalone installer.
+    set /p CONTINUE="Continue anyway? (y/n): "
+    if /i "!CONTINUE!" NEQ "y" exit /b 1
+)
+
 echo [INFO] Starting compilation of %ISS_FILE%...
 "%INNO_SETUP_PATH%" "%ISS_FILE%"
 

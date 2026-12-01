@@ -105,8 +105,11 @@ try:
     from dcode.geometry import DCodeName
     from dcode.tools import DCodeMol
     from dcode.calcshift import calcshift
+    from dcode.dp5q_engine import DP5qEngine, parse_experimental_peaks
+    DP5Q_AVAILABLE = True
 except ImportError as e:
     print(f"Error importing DCode libraries: {e}")
+    DP5Q_AVAILABLE = False
 
 
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
@@ -150,13 +153,44 @@ _CUSTOM_OBJECTS = {
 NMR_model_C = None
 NMR_model_E = None
 codes_df = None
+hetero_codes_dfs = {}  # Cache für Heterokerne: {'11B': df, '19F': df, '29Si': df, '31P': df}
+
+HETERO_CONFIG = {
+    '11B': {'atomic_num': 5, 'name': '11B (Bor)', 'csv': 'dcode_11B.csv'},
+    '19F': {'atomic_num': 9, 'name': '19F (Fluor)', 'csv': 'dcode_19F.csv'},
+    '29Si': {'atomic_num': 14, 'name': '29Si (Silizium)', 'csv': 'dcode_29Si.csv'},
+    '31P': {'atomic_num': 15, 'name': '31P (Phosphor)', 'csv': 'dcode_31P.csv'}
+}
+
+def get_hetero_codes_df(nucleus):
+    """Lädt und cacht das DCODE DataFrame für einen Heterokern (11B, 19F, 29Si, 31P)."""
+    global hetero_codes_dfs
+    if nucleus in hetero_codes_dfs:
+        return hetero_codes_dfs[nucleus]
+    
+    cfg = HETERO_CONFIG.get(nucleus)
+    if not cfg:
+        return None
+        
+    codes_dir = os.path.join(_NOTEBOOK_DIR, "codes")
+    csv_path = os.path.join(codes_dir, cfg['csv'])
+    if os.path.exists(csv_path):
+        try:
+            print(f"Loading {nucleus} DCODE database ({cfg['csv']})...")
+            df = pd.read_csv(csv_path, dtype={0: str})
+            hetero_codes_dfs[nucleus] = df
+            return df
+        except Exception as e:
+            print(f"Error loading {nucleus} CSV: {e}")
+            return None
+    return None
 
 def init_models():
     """
     Lädt alle benötigten Modelle und Datenbanken verzögert (lazy loading) beim ersten Klick auf 'Berechnen'.
     - Lade Tensorflow/Keras Cascade-Model.
     - Lade EST-NMR Torch-Model.
-    - Längste Ladezeit: Einlesen der extrem großen DCode CSV in pandas.
+    - Längste Ladezeit: Einlesen der 13C DCode CSV in pandas.
     """
     global NMR_model_C, NMR_model_E, codes_df
     try:
@@ -170,21 +204,25 @@ def init_models():
         modelpath_E = os.path.join(_models_dir, "DLNMR1.pt")
         NMR_model_E = torch.jit.load(modelpath_E)
         
-        # 3. DCode Pandas DataFrame importieren (> 40MB Datensatz)
-        # Neueste CSV-Datei im codes/-Ordner automatisch ermitteln
+        # 3. DCode Pandas DataFrame importieren für 13C
         _codes_dir = os.path.join(_NOTEBOOK_DIR, "codes")
-        _csv_files = sorted(
-            [f for f in Path(_codes_dir).glob("*.csv")],
-            key=lambda f: f.stat().st_mtime,
-            reverse=True
-        ) if os.path.isdir(_codes_dir) else []
-        if _csv_files:
-            codefile = str(_csv_files[0])
-            print(f"DCode file: {_csv_files[0].name}")
-            codes_df = pd.read_csv(codefile, dtype={0: str})
+        _csv_13c = os.path.join(_codes_dir, "dcode_13C.csv")
+        if os.path.exists(_csv_13c):
+            print("DCode 13C file: dcode_13C.csv")
+            codes_df = pd.read_csv(_csv_13c, dtype={0: str})
         else:
-            codes_df = None
-            print(f"WARNING: No CSV file found in {_codes_dir}")
+            _csv_files = sorted(
+                [f for f in Path(_codes_dir).glob("*.csv") if "13C" in f.name or "update" in f.name],
+                key=lambda f: f.stat().st_mtime,
+                reverse=True
+            ) if os.path.isdir(_codes_dir) else []
+            if _csv_files:
+                codefile = str(_csv_files[0])
+                print(f"DCode file fallback: {_csv_files[0].name}")
+                codes_df = pd.read_csv(codefile, dtype={0: str})
+            else:
+                codes_df = None
+                print(f"WARNING: No 13C CSV file found in {_codes_dir}")
             
         print("Models loaded successfully!")
     except Exception as e:
@@ -243,9 +281,15 @@ def generate_boltzmann_conformers(mol):
     cids = AllChem.EmbedMultipleConfs(m, numConfs=10, randomSeed=42, pruneRmsThresh=0.5)
     
     energies = []
+    # Versuche zuerst MMFF94, falls nicht parametrisierbar (z.B. Bor / Heteroatome) Fallback auf UFF
+    use_mmff = AllChem.MMFFHasAllMoleculeParams(m)
     for cid in cids:
         try:
-            ff = AllChem.MMFFGetMoleculeForceField(m, AllChem.MMFFGetMoleculeProperties(m), confId=cid)
+            ff = None
+            if use_mmff:
+                ff = AllChem.MMFFGetMoleculeForceField(m, AllChem.MMFFGetMoleculeProperties(m), confId=cid)
+            if ff is None and AllChem.UFFHasAllMoleculeParams(m):
+                ff = AllChem.UFFGetMoleculeForceField(m, confId=cid)
             if ff:
                 ff.Initialize()
                 ff.Minimize()
@@ -261,7 +305,11 @@ def generate_boltzmann_conformers(mol):
         
         e = 0.0
         try:
-            ff = AllChem.MMFFGetMoleculeForceField(m, AllChem.MMFFGetMoleculeProperties(m), confId=cid)
+            ff = None
+            if use_mmff:
+                ff = AllChem.MMFFGetMoleculeForceField(m, AllChem.MMFFGetMoleculeProperties(m), confId=cid)
+            if ff is None and AllChem.UFFHasAllMoleculeParams(m):
+                ff = AllChem.UFFGetMoleculeForceField(m, confId=cid)
             if ff:
                 ff.Initialize()
                 ff.Minimize()
@@ -325,12 +373,17 @@ def predict_est_nmr_boltzmann(m, b_weights, model):
             
     return final_results
 
-def predict_dcode_boltzmann(m, b_weights, codes_df_input, min_hashes=3):
+def predict_dcode_boltzmann(m, b_weights, codes_df_input, min_hashes=3, atomic_num=6):
     if codes_df_input is None:
         return {}
     
-    dcode_sums = {atom.GetIdx(): 0.0 for atom in m.GetAtoms() if atom.GetAtomicNum() == 6}
-    weight_sums = {atom.GetIdx(): 0.0 for atom in m.GetAtoms() if atom.GetAtomicNum() == 6}
+    target_atoms = [atom for atom in m.GetAtoms() if atom.GetAtomicNum() == atomic_num]
+    if not target_atoms:
+        return {}
+        
+    dcode_sums = {atom.GetIdx(): 0.0 for atom in target_atoms}
+    weight_sums = {atom.GetIdx(): 0.0 for atom in target_atoms}
+    details_dict = {atom.GetIdx(): {'hits': 0, 'span': np.nan, 'std': np.nan, 'dcode_str': ''} for atom in target_atoms}
     
     for cid, w in b_weights.items():
         single_conf_m = Chem.Mol(m)
@@ -338,13 +391,19 @@ def predict_dcode_boltzmann(m, b_weights, codes_df_input, min_hashes=3):
         single_conf_m.AddConformer(m.GetConformer(cid), assignId=True)
         
         single_conf_m = DCodeName(single_conf_m)
-        single_conf_m = DCodeMol(single_conf_m)
+        single_conf_m = DCodeMol(single_conf_m, sorte=atomic_num)
         
         for atom in single_conf_m.GetAtoms():
-            if atom.GetAtomicNum() == 6 and atom.HasProp('DCode'):
+            if atom.GetAtomicNum() == atomic_num and atom.HasProp('DCode'):
                 codestring = atom.GetProp('DCode')
-                verschiebung, treffer, _, _, _ = calcshift(codes_df_input, codestring, atom.GetIdx(), min_hashes=min_hashes)
+                verschiebung, treffer, _, sp, std = calcshift(codes_df_input, codestring, atom.GetIdx(), min_hashes=min_hashes)
                 
+                details_dict[atom.GetIdx()]['dcode_str'] = codestring
+                if treffer > details_dict[atom.GetIdx()]['hits']:
+                    details_dict[atom.GetIdx()]['hits'] = treffer
+                    details_dict[atom.GetIdx()]['span'] = sp if sp != -999 else np.nan
+                    details_dict[atom.GetIdx()]['std'] = std if std != 999 else np.nan
+                    
                 if verschiebung != -999 and verschiebung != -999.0:
                     dcode_sums[atom.GetIdx()] += w * verschiebung
                     weight_sums[atom.GetIdx()] += w
@@ -356,7 +415,7 @@ def predict_dcode_boltzmann(m, b_weights, codes_df_input, min_hashes=3):
         else:
             final_results[atom_idx] = np.nan
             
-    return final_results
+    return final_results, details_dict
 
 def draw_annotated_mol(mol, highlight_orig_indices=None):
     """
@@ -401,7 +460,7 @@ class SpectrumCanvas(FigureCanvas):
         self.setParent(parent)
         self.peak_to_atom = []
 
-    def plot_spectrum(self, shifts_dict, molecule_smiles, model_name):
+    def plot_spectrum(self, shifts_dict, molecule_smiles, model_name, quantiles_dict=None, exp_shifts=None):
         self.ax.clear()
         self.peak_to_atom = []
         
@@ -415,8 +474,11 @@ class SpectrumCanvas(FigureCanvas):
             self.draw()
             return
             
-        min_s = min(valid_shifts) - 20
-        max_s = max(valid_shifts) + 20
+        all_vals = list(valid_shifts)
+        if exp_shifts:
+            all_vals.extend([e for e in exp_shifts if not np.isnan(e)])
+        min_s = min(all_vals) - 20
+        max_s = max(all_vals) + 20
         if min_s < 0: min_s = -10
         if max_s > 250: max_s = max(250, max_s + 20)
         
@@ -438,7 +500,26 @@ class SpectrumCanvas(FigureCanvas):
             peak_y[i] = y[idx_x]
             self.ax.text(shift, y[idx_x] + 0.05, str(atom_idx), horizontalalignment='center', fontsize=8, color='blue')
             
-        self.ax.plot(x, y, color='#0078D4', linewidth=1.5)
+        # Draw 90% Confidence Interval bands if provided
+        if quantiles_dict:
+            band_drawn = False
+            for a_idx, q in quantiles_dict.items():
+                if q and 'q05' in q and 'q95' in q:
+                    lbl = "DP5q 90% CI" if not band_drawn else None
+                    self.ax.axvspan(q['q05'], q['q95'], color='#0078D4', alpha=0.12, label=lbl)
+                    band_drawn = True
+
+        # Draw experimental peak markers if provided
+        if exp_shifts:
+            max_y = max(y) if len(y) > 0 and max(y) > 0 else 1.0
+            exp_drawn = False
+            for es in exp_shifts:
+                if not np.isnan(es):
+                    lbl = "Exp. Peaks" if not exp_drawn else None
+                    self.ax.vlines(es, 0, max_y * 0.85, color='#28a745', linestyle=':', linewidth=1.5, alpha=0.85, label=lbl)
+                    exp_drawn = True
+
+        self.ax.plot(x, y, color='#0078D4', linewidth=1.5, label=f"Simulated ({model_name})")
         self.ax.scatter(peak_x, peak_y, picker=True, pickradius=10, color='red', alpha=0.0)
         
         self.ax.set_xlim(max_s, min_s)
@@ -446,6 +527,8 @@ class SpectrumCanvas(FigureCanvas):
         self.ax.set_xlabel("13C Chemical Shift (ppm)")
         self.ax.set_title(f"Simulated 13C-NMR Spectrum - {model_name}")
         self.ax.grid(True, axis='x', linestyle='--', alpha=0.6)
+        if quantiles_dict or exp_shifts:
+            self.ax.legend(loc='upper right', fontsize=8, framealpha=0.8)
         
         self.fig.tight_layout()
         self.draw()
@@ -514,7 +597,24 @@ class CalculationWorker(QThread):
                 sorted_confs = []
                 pred_est_nmr = {}
             pred_est_nmr_boltz = predict_est_nmr_boltzmann(m_3d, b_weights, NMR_model_E)
-            pred_dcode = predict_dcode_boltzmann(m_3d, b_weights, codes_df, min_hashes=self.min_hashes) if codes_df is not None else {}
+            pred_dcode_res = predict_dcode_boltzmann(m_3d, b_weights, codes_df, min_hashes=self.min_hashes, atomic_num=6) if codes_df is not None else ({}, {})
+            pred_dcode = pred_dcode_res[0] if isinstance(pred_dcode_res, tuple) else pred_dcode_res
+            
+            # Heterokern-Berechnungen (11B, 19F, 29Si, 31P) via DCODE
+            pred_hetero = {}
+            mol_atomic_nums = {atom.GetAtomicNum() for atom in mol.GetAtoms()}
+            for nuc, cfg in HETERO_CONFIG.items():
+                z = cfg['atomic_num']
+                if z in mol_atomic_nums:
+                    self.progress_status.emit(f"Predicting {nuc} via DCODE...")
+                    nuc_df = get_hetero_codes_df(nuc)
+                    if nuc_df is not None:
+                        nuc_pred, nuc_details = predict_dcode_boltzmann(m_3d, b_weights, nuc_df, min_hashes=self.min_hashes, atomic_num=z)
+                        pred_hetero[nuc] = {
+                            'shifts': nuc_pred,
+                            'details': nuc_details,
+                            'atomic_num': z
+                        }
             
             self.progress_status.emit("Calculating symmetry ranks...")
             # --- Hybrid Fragment-Based Symmetry Ranking ---
@@ -600,7 +700,10 @@ class CalculationWorker(QThread):
             
             if self.use_symmetry:
                 self.progress_status.emit("Applying symmetry averaging...")
-                for pred_dict in [pred_cascade, pred_est_nmr, pred_est_nmr_boltz, pred_dcode]:
+                all_dicts_to_avg = [pred_cascade, pred_est_nmr, pred_est_nmr_boltz, pred_dcode]
+                for nuc_data in pred_hetero.values():
+                    all_dicts_to_avg.append(nuc_data['shifts'])
+                for pred_dict in all_dicts_to_avg:
                     if not pred_dict: continue
                     # Group by rank
                     rank_to_vals = {}
@@ -627,6 +730,7 @@ class CalculationWorker(QThread):
                 'pred_est_nmr': pred_est_nmr,
                 'pred_est_nmr_boltz': pred_est_nmr_boltz,
                 'pred_dcode': pred_dcode,
+                'pred_hetero': pred_hetero,
                 'sym_ranks': sym_ranks,
                 'smiles': self.smiles,
                 'use_symmetry': self.use_symmetry
@@ -918,6 +1022,10 @@ class NMRApp(QMainWindow):
             self.setWindowIcon(app_icon)
             QApplication.instance().setWindowIcon(app_icon)
             
+        self.dp5q_engine = DP5qEngine() if DP5Q_AVAILABLE else None
+        self.current_dp5q_score = 0.0
+        self.current_quantiles = {}
+        self.current_exp_shifts = []
         self.setup_ui()
 
     def setup_ui(self):
@@ -1006,13 +1114,22 @@ class NMRApp(QMainWindow):
         
         # Tab 1: Tabelle für Ergebnisse
         self.table = QTableWidget()
-        self.table.setColumnCount(8)
-        self.table.setHorizontalHeaderLabels(["Atom Index", "Sym. Rank", "Exp. Data", "CASCADE", "EST-NMR", "EST-NMR (Boltz)", "DCode", "Range"])
+        self.table.setColumnCount(10)
+        self.table.setHorizontalHeaderLabels([
+            "Atom Index", "Sym. Rank", "Exp. Data", "90% CI", "DP5q Fit",
+            "CASCADE", "EST-NMR", "EST-NMR (Boltz)", "DCode", "Range"
+        ])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Interactive)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Interactive)
-        self.table.setColumnWidth(0, 80)
-        self.table.setColumnWidth(1, 80)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Interactive)
+        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Interactive)
+        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Interactive)
+        self.table.setColumnWidth(0, 75)
+        self.table.setColumnWidth(1, 75)
+        self.table.setColumnWidth(2, 85)
+        self.table.setColumnWidth(3, 115)
+        self.table.setColumnWidth(4, 95)
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
         self.table.setSelectionMode(QTableWidget.SingleSelection)
@@ -1021,7 +1138,35 @@ class NMRApp(QMainWindow):
         self.table.viewport().installEventFilter(self)  # detect clicks in empty area
         tabs.addTab(self.table, "Results")
         
-        # Tab 2: Konformere
+        # Tab 2: Heterokerne (11B, 19F, 29Si, 31P via DCODE)
+        self.hetero_table = QTableWidget()
+        self.hetero_table.setColumnCount(8)
+        self.hetero_table.setHorizontalHeaderLabels([
+            "Atom Index", "Element", "Sym. Rank", "DCODE Shift (ppm)", "Hits", "Span (ppm)", "StdDev", "DCode String"
+        ])
+        self.hetero_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.hetero_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Interactive)
+        self.hetero_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Interactive)
+        self.hetero_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Interactive)
+        self.hetero_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Interactive)
+        self.hetero_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Interactive)
+        self.hetero_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.Interactive)
+        self.hetero_table.horizontalHeader().setSectionResizeMode(6, QHeaderView.Interactive)
+        self.hetero_table.setColumnWidth(0, 80)
+        self.hetero_table.setColumnWidth(1, 80)
+        self.hetero_table.setColumnWidth(2, 80)
+        self.hetero_table.setColumnWidth(3, 130)
+        self.hetero_table.setColumnWidth(4, 70)
+        self.hetero_table.setColumnWidth(5, 90)
+        self.hetero_table.setColumnWidth(6, 80)
+        self.hetero_table.verticalHeader().setVisible(False)
+        self.hetero_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.hetero_table.setSelectionMode(QTableWidget.SingleSelection)
+        self.hetero_table.setFont(QFont("Segoe UI", 10))
+        self.hetero_table.itemSelectionChanged.connect(self.on_hetero_table_selection)
+        tabs.addTab(self.hetero_table, "Heteronuclei (DCODE)")
+
+        # Tab 3: Konformere
         self.conf_table = QTableWidget()
         self.conf_table.setColumnCount(4)
         self.conf_table.setHorizontalHeaderLabels(["Conformer ID", "Abs. Energy (kcal/mol)", "Rel. Energy (kcal/mol)", "Weight (%)"])
@@ -1103,7 +1248,9 @@ class NMRApp(QMainWindow):
         model_name = self.model_combo.currentText()
         shifts = self.current_preds.get(model_name, {})
         smiles = self.smiles_input.text().strip()
-        self.spectrum_canvas.plot_spectrum(shifts, smiles, model_name)
+        q_dict = getattr(self, 'current_quantiles', None)
+        exp_s = getattr(self, 'current_exp_shifts', None)
+        self.spectrum_canvas.plot_spectrum(shifts, smiles, model_name, quantiles_dict=q_dict, exp_shifts=exp_s)
         
     def on_spectrum_pick(self, event):
         if not event.ind.size: return
@@ -1132,11 +1279,14 @@ class NMRApp(QMainWindow):
             return
             
         try:
+            visible_cols = [c for c in range(self.table.columnCount()) if not self.table.isColumnHidden(c)]
+            headers = [self.table.horizontalHeaderItem(c).text() for c in visible_cols]
+            
             if file_path.endswith('.csv'):
                 with open(file_path, 'w', encoding='utf-8') as f:
-                    f.write("Atom Index,Sym. Rank,Exp. Data,CASCADE,EST-NMR,EST-NMR (Boltz),DCode,Range\n")
+                    f.write(','.join(headers) + "\n")
                     for row in range(self.table.rowCount()):
-                        row_data = [self.table.item(row, col).text() for col in range(8)]
+                        row_data = [self.table.item(row, col).text() for col in visible_cols]
                         f.write(','.join(row_data) + "\n")
                 QMessageBox.information(self, "Export", f"CSV Exported to {file_path}")
                 
@@ -1180,35 +1330,27 @@ class NMRApp(QMainWindow):
                 if svg_data:
                     html += f'<div class="molecule"><h2>Molecular Structure</h2><img src="data:image/svg+xml;base64,{svg_data}" alt="Molecule" width="500"/></div>'
                     
-                html += '''<h2>Prediction Results</h2>
-                <table>
-                    <tr>
-                        <th>Atom Index</th>
-                        <th>Sym. Rank</th>
-                        <th>Exp. Data</th>
-                        <th>CASCADE</th>
-                        <th>EST-NMR</th>
-                        <th>EST-NMR (Boltz)</th>
-                        <th>DCode</th>
-                        <th>Range (ppm)</th>
-                    </tr>'''
+                html += '<h2>Prediction Results</h2><table><tr>'
+                for h in headers:
+                    html += f'<th>{h}</th>'
+                html += '</tr>'
                 
                 for row in range(self.table.rowCount()):
                     html += "<tr>"
                     # Symmetry color
                     bg_color_sym = self.table.item(row, 1).background().color().name()
                     
-                    for col in range(8):
+                    for col in visible_cols:
                         bg_style = f' style="background-color: {bg_color_sym};"'
                         item = self.table.item(row, col)
                         
-                        # High range highlight
-                        if col == 7 and item.background().color() == QColor(255, 200, 200):
+                        # High range highlight (col 9)
+                        if col == 9 and item.background().color() in [QColor(255, 200, 200), QColor(180, 50, 50)]:
                             bg_style = ' style="background-color: #ffc8c8;"'
                         
-                        # Exp data bold
+                        # Exp data & DP5q Fit bold
                         cell_content = item.text()
-                        if col == 2 and cell_content != "-":
+                        if col in [2, 4] and cell_content != "-":
                             cell_content = f"<b>{cell_content}</b>"
                             
                         html += f"<td{bg_style}>{cell_content}</td>"
@@ -1280,6 +1422,24 @@ class NMRApp(QMainWindow):
             if not index.isValid():
                 self.table.clearSelection()   # triggers on_table_selection → update_highlight([])
         return super().eventFilter(source, event)
+
+    def on_hetero_table_selection(self):
+        selected_items = self.hetero_table.selectedItems()
+        if not selected_items:
+            self.update_highlight([])
+            return
+            
+        row = selected_items[0].row()
+        idx_str = self.hetero_table.item(row, 0).text()
+        try:
+            idx = int(idx_str)
+            highlight_indices = [idx]
+            if hasattr(self, 'current_sym_ranks') and idx < len(self.current_sym_ranks):
+                rank = self.current_sym_ranks[idx]
+                highlight_indices = [i for i, r in enumerate(self.current_sym_ranks) if r == rank]
+            self.update_highlight(highlight_indices)
+        except ValueError:
+            self.update_highlight([])
 
     def on_table_selection(self):
         selected_items = self.table.selectedItems()
@@ -1552,6 +1712,8 @@ class NMRApp(QMainWindow):
                     else:
                         spannweite = np.nan
                     
+                    dcode_s = atom.GetProp('DCode') if atom.HasProp('DCode') else ''
+                    
                     results_list.append({
                         'idx': idx,
                         'sym_rank': s_rank,
@@ -1561,47 +1723,73 @@ class NMRApp(QMainWindow):
                         'dcode': pd_val,
                         'avg': sum(valid_shifts)/len(valid_shifts) if valid_shifts else 0.0,
                         'spannweite': round(spannweite, 2) if not np.isnan(spannweite) else '-',
+                        'dcode_str': dcode_s,
                         'exp': ''
                     })
             
             exp_text = self.exp_input.text().strip()
+            parsed_exp_peaks = []
             exp_shifts = []
             if exp_text:
                 try:
-                    exp_shifts = [float(x.strip()) for x in exp_text.replace(';', ',').split(',') if x.strip()]
-                    exp_shifts.sort(reverse=True)
-                except ValueError:
+                    if DP5Q_AVAILABLE:
+                        parsed_exp_peaks = parse_experimental_peaks(exp_text)
+                        exp_shifts = [p['shift'] for p in parsed_exp_peaks]
+                    else:
+                        exp_shifts = [float(x.strip()) for x in exp_text.replace(';', ',').split(',') if x.strip()]
+                        exp_shifts.sort(reverse=True)
+                        parsed_exp_peaks = [{'shift': s, 'display': f"{s:.2f}", 'j_vals': []} for s in exp_shifts]
+                except Exception:
                     self.mae_label.setText("Invalid format in Exp. Data!")
                     exp_shifts = []
+                    parsed_exp_peaks = []
             
-            if exp_shifts:
-                unique_c_ranks = sorted(list(set([res['sym_rank'] for res in results_list])), reverse=True)
-                
-                # If we have exactly as many or fewer signals than unique symmetry groups, group them
-                if len(exp_shifts) <= len(unique_c_ranks):
-                    rank_to_avg = {}
-                    for res in results_list:
-                        r = res['sym_rank']
-                        if r not in rank_to_avg: rank_to_avg[r] = []
-                        rank_to_avg[r].append(res['avg'])
+            # DP5q Quantilsberechnung & Optimales Matching via Hungarian Algorithm
+            if DP5Q_AVAILABLE and hasattr(self, 'dp5q_engine') and self.dp5q_engine.is_ready:
+                use_sym = self.sym_avg_cb.isChecked() if hasattr(self, 'sym_avg_cb') else True
+                curr_mol = getattr(self, 'current_mol', None)
+                curr_conf = None
+                if curr_mol is not None and curr_mol.GetNumConformers() > 0:
+                    curr_conf = curr_mol.GetConformer(0)
+                elif hasattr(self, 'current_m_3d') and self.current_m_3d is not None and self.current_m_3d.GetNumConformers() > 0:
+                    curr_conf = self.current_m_3d.GetConformer(0)
                     
-                    group_shifts = []
-                    for r, vals in rank_to_avg.items():
-                        group_shifts.append({'rank': r, 'avg_pred': sum(vals)/len(vals)})
-                    group_shifts.sort(key=lambda x: x['avg_pred'], reverse=True)
-                    
-                    rank_to_exp = {}
-                    for i in range(min(len(exp_shifts), len(group_shifts))):
-                        rank_to_exp[group_shifts[i]['rank']] = str(exp_shifts[i])
-                    
-                    for res in results_list:
-                        res['exp'] = rank_to_exp.get(res['sym_rank'], '')
-                else:
-                    # Fallback to standard 1-to-1 matching
-                    results_list.sort(key=lambda x: x['avg'], reverse=True)
-                    for i in range(min(len(exp_shifts), len(results_list))):
-                        results_list[i]['exp'] = str(exp_shifts[i])
-                    results_list.sort(key=lambda x: x['idx'])
+                results_list, dp5q_score = self.dp5q_engine.assign_peaks_optimal(
+                    parsed_exp_peaks, results_list, use_symmetry=use_sym,
+                    mol=curr_mol, conf=curr_conf
+                )
+                self.current_dp5q_score = dp5q_score
+                self.current_quantiles = {res['idx']: res.get('q_dict', {}) for res in results_list}
+                self.current_exp_shifts = list(exp_shifts)
+            else:
+                self.current_dp5q_score = 0.0
+                self.current_quantiles = {}
+                self.current_exp_shifts = list(exp_shifts)
+                if parsed_exp_peaks:
+                    unique_c_ranks = sorted(list(set([res['sym_rank'] for res in results_list])), reverse=True)
+                    if len(parsed_exp_peaks) <= len(unique_c_ranks):
+                        rank_to_avg = {}
+                        for res in results_list:
+                            r = res['sym_rank']
+                            if r not in rank_to_avg: rank_to_avg[r] = []
+                            rank_to_avg[r].append(res['avg'])
+                        
+                        group_shifts = []
+                        for r, vals in rank_to_avg.items():
+                            group_shifts.append({'rank': r, 'avg_pred': sum(vals)/len(vals)})
+                        group_shifts.sort(key=lambda x: x['avg_pred'], reverse=True)
+                        
+                        rank_to_exp = {}
+                        for i in range(min(len(parsed_exp_peaks), len(group_shifts))):
+                            rank_to_exp[group_shifts[i]['rank']] = parsed_exp_peaks[i]['display']
+                        
+                        for res in results_list:
+                            res['exp'] = rank_to_exp.get(res['sym_rank'], '')
+                    else:
+                        results_list.sort(key=lambda x: x['avg'], reverse=True)
+                        for i in range(min(len(parsed_exp_peaks), len(results_list))):
+                            results_list[i]['exp'] = parsed_exp_peaks[i]['display']
+                        results_list.sort(key=lambda x: x['idx'])
                     
             self.table.setRowCount(len(results_list))
             
@@ -1611,12 +1799,12 @@ class NMRApp(QMainWindow):
             is_dark = self.dark_mode_cb.isChecked()
             for i, r in enumerate(unique_all_ranks):
                 h = (i * 0.618033988749895) % 1.0
-                # Tabellenfarben bleiben immer hell (eigene Hintergrundfarben), damit schwarzer Text lesbar ist
                 s = 0.15 if not is_dark else 0.28
                 v = 0.95 if not is_dark else 0.88
                 r_col, g_col, b_col = colorsys.hsv_to_rgb(h, s, v)
                 rank_colors[r] = QColor(int(r_col*255), int(g_col*255), int(b_col*255))
 
+            font_bold = QFont("Segoe UI", 10, QFont.Bold)
             for row, res in enumerate(results_list):
                 item_idx = QTableWidgetItem(str(res['idx']))
                 item_idx.setTextAlignment(Qt.AlignCenter)
@@ -1624,57 +1812,179 @@ class NMRApp(QMainWindow):
                 item_sym = QTableWidgetItem(str(res['sym_rank']))
                 item_sym.setTextAlignment(Qt.AlignCenter)
                 
-                exp_val = QTableWidgetItem(res['exp'] if res['exp'] else "-")
+                # Exp. Data
+                exp_text_val = res.get('exp', '')
+                exp_val = QTableWidgetItem(exp_text_val if exp_text_val else "-")
                 exp_val.setTextAlignment(Qt.AlignCenter)
-                font = QFont()
-                font.setBold(True)
-                exp_val.setFont(font)
-                # Exp.-Data immer dunkelgrün (Hintergrund ist immer hell)
-                exp_val.setForeground(QColor("#1e7e34"))
+                exp_val.setFont(font_bold)
                 
-                c_val = QTableWidgetItem(str(res['cascade']) if not np.isnan(res['cascade']) else "N/A")
+                # 90% CI
+                ci_text = res.get('ci_str', '-')
+                ci_item = QTableWidgetItem(ci_text)
+                ci_item.setTextAlignment(Qt.AlignCenter)
+                
+                # DP5q Fit mit Ampel-Farbe
+                fit_eval = res.get('fit_eval', {'status': 'none', 'fit_percent': 0.0, 'tooltip': '-'})
+                status = fit_eval.get('status', 'none')
+                if status == 'optimal':
+                    fit_item = QTableWidgetItem(f"🟢 {fit_eval['fit_percent']:.0f}%")
+                    fit_item.setForeground(QColor("#1e7e34"))
+                    exp_val.setForeground(QColor("#1e7e34"))
+                elif status == 'plausible':
+                    fit_item = QTableWidgetItem(f"🟡 {fit_eval['fit_percent']:.0f}%")
+                    fit_item.setForeground(QColor("#b8860b"))
+                    exp_val.setForeground(QColor("#b8860b"))
+                elif status == 'outlier':
+                    fit_item = QTableWidgetItem(f"🔴 {fit_eval['fit_percent']:.0f}%")
+                    fit_item.setForeground(QColor("#dc3545"))
+                    exp_val.setForeground(QColor("#dc3545"))
+                    if exp_text_val:
+                        exp_val.setText(f"⚠️ {exp_text_val}")
+                else:
+                    fit_item = QTableWidgetItem("-")
+                    exp_val.setForeground(QColor("#1e7e34"))
+                    
+                fit_item.setTextAlignment(Qt.AlignCenter)
+                fit_item.setFont(font_bold)
+                fit_item.setToolTip(fit_eval.get('tooltip', ''))
+                exp_val.setToolTip(fit_eval.get('tooltip', ''))
+                
+                # Modell-Vorhersagen (immer mit 2 Nachkommastellen formatieren)
+                c_text = f"{res['cascade']:.2f}" if not np.isnan(res['cascade']) else "N/A"
+                c_val = QTableWidgetItem(c_text)
                 c_val.setTextAlignment(Qt.AlignCenter)
-                e_val = QTableWidgetItem(str(res['est_nmr']) if not np.isnan(res['est_nmr']) else "N/A")
+                
+                e_text = f"{res['est_nmr']:.2f}" if not np.isnan(res['est_nmr']) else "N/A"
+                e_val = QTableWidgetItem(e_text)
                 e_val.setTextAlignment(Qt.AlignCenter)
-                eb_val = QTableWidgetItem(str(res['est_nmr_boltz']) if not np.isnan(res['est_nmr_boltz']) else "N/A")
+                
+                eb_text = f"{res['est_nmr_boltz']:.2f}" if not np.isnan(res['est_nmr_boltz']) else "N/A"
+                eb_val = QTableWidgetItem(eb_text)
                 eb_val.setTextAlignment(Qt.AlignCenter)
-                dc_val = QTableWidgetItem(str(res['dcode']) if not np.isnan(res['dcode']) else "N/A")
+                
+                dc_text = f"{res['dcode']:.2f}" if not np.isnan(res['dcode']) else "N/A"
+                dc_val = QTableWidgetItem(dc_text)
                 dc_val.setTextAlignment(Qt.AlignCenter)
-                s_val = QTableWidgetItem(str(res['spannweite']))
+                
+                sp_val_num = res['spannweite']
+                s_text = f"{float(sp_val_num):.2f}" if (sp_val_num != '-' and not np.isnan(sp_val_num)) else '-'
+                s_val = QTableWidgetItem(s_text)
                 s_val.setTextAlignment(Qt.AlignCenter)
                 
+                # 10 Spalten setzen
                 self.table.setItem(row, 0, item_idx)
                 self.table.setItem(row, 1, item_sym)
                 self.table.setItem(row, 2, exp_val)
-                self.table.setItem(row, 3, c_val)
-                self.table.setItem(row, 4, e_val)
-                self.table.setItem(row, 5, eb_val)
-                self.table.setItem(row, 6, dc_val)
-                self.table.setItem(row, 7, s_val)
+                self.table.setItem(row, 3, ci_item)
+                self.table.setItem(row, 4, fit_item)
+                self.table.setItem(row, 5, c_val)
+                self.table.setItem(row, 6, e_val)
+                self.table.setItem(row, 7, eb_val)
+                self.table.setItem(row, 8, dc_val)
+                self.table.setItem(row, 9, s_val)
                 
                 # Apply symmetry background color
-                # Fallback: helles Grau in beiden Modi (Tabelle hat immer eigene Hintergrundfarben)
                 default_bg = QColor(220, 220, 220) if is_dark else QColor(255, 255, 255)
                 bg_color = rank_colors.get(res['sym_rank'], default_bg)
-                for col in range(8):
+                for col in range(self.table.columnCount()):
                     item = self.table.item(row, col)
                     if item:
                         item.setBackground(bg_color)
-                        # Immer dunkle Schrift auf hellen Sym-Rank-Hintergründen (außer Exp.-Data)
-                        if col != 2:
+                        # Textfarbe für normale Spalten schwarz lassen, Exp. Data & DP5q Fit behalten Ampelfarbe
+                        if col not in [2, 4]:
                             item.setForeground(Qt.black)
                 
-                # Overwrite range background if high (Accessibility: use icon and text for color-blind)
-                if res['spannweite'] != '-' and float(res['spannweite']) > 5.0:
+                # Overwrite range background if high
+                if sp_val_num != '-' and float(sp_val_num) > 5.0:
                     if is_dark:
-                        s_val.setBackground(QColor(180, 50, 50)) # Stronger red for dark
+                        s_val.setBackground(QColor(180, 50, 50))
                     else:
                         s_val.setBackground(QColor(255, 200, 200))
-                    
-                    s_val.setText(f"⚠️ {res['spannweite']}")
-                    s_val.setFont(font) # bold
+                    s_val.setText(f"⚠️ {s_text}")
+                    s_val.setFont(font_bold)
                     s_val.setToolTip("High range (> 5 ppm) indicates model disagreement or geometric instability.")
                 
+            # Populate Heteronuclei Table (11B, 19F, 29Si, 31P via DCODE)
+            pred_hetero = result.get('pred_hetero', {})
+            hetero_rows = []
+            for atom in mol.GetAtoms():
+                z = atom.GetAtomicNum()
+                idx = atom.GetIdx()
+                for nuc_name, nuc_info in HETERO_CONFIG.items():
+                    if z == nuc_info['atomic_num']:
+                        h_data = pred_hetero.get(nuc_name, {})
+                        shifts_map = h_data.get('shifts', {})
+                        details_map = h_data.get('details', {})
+                        shift_val = shifts_map.get(idx, np.nan)
+                        det = details_map.get(idx, {})
+                        s_rank = sym_ranks[idx] if idx < len(sym_ranks) else -1
+                        hetero_rows.append({
+                            'idx': idx,
+                            'element': atom.GetSymbol(),
+                            'nucleus': nuc_name,
+                            'sym_rank': s_rank,
+                            'shift': shift_val,
+                            'hits': det.get('hits', 0),
+                            'span': det.get('span', np.nan),
+                            'std': det.get('std', np.nan),
+                            'dcode_str': det.get('dcode_str', '')
+                        })
+            
+            self.hetero_table.setRowCount(len(hetero_rows))
+            unique_hetero_ranks = sorted(list(set([r['sym_rank'] for r in hetero_rows])))
+            for row, hres in enumerate(hetero_rows):
+                item_idx = QTableWidgetItem(str(hres['idx']))
+                item_idx.setTextAlignment(Qt.AlignCenter)
+                
+                item_elem = QTableWidgetItem(f"{hres['nucleus']}")
+                item_elem.setTextAlignment(Qt.AlignCenter)
+                item_elem.setFont(font_bold)
+                
+                item_sym = QTableWidgetItem(str(hres['sym_rank']))
+                item_sym.setTextAlignment(Qt.AlignCenter)
+                
+                shift_txt = f"{hres['shift']:.2f}" if not np.isnan(hres['shift']) else "N/A"
+                item_shift = QTableWidgetItem(shift_txt)
+                item_shift.setTextAlignment(Qt.AlignCenter)
+                item_shift.setFont(font_bold)
+                
+                hits_txt = str(hres['hits'])
+                item_hits = QTableWidgetItem(hits_txt)
+                item_hits.setTextAlignment(Qt.AlignCenter)
+                
+                span_txt = f"{hres['span']:.2f}" if not np.isnan(hres['span']) else "-"
+                item_span = QTableWidgetItem(span_txt)
+                item_span.setTextAlignment(Qt.AlignCenter)
+                
+                std_txt = f"{hres['std']:.2f}" if not np.isnan(hres['std']) else "-"
+                item_std = QTableWidgetItem(std_txt)
+                item_std.setTextAlignment(Qt.AlignCenter)
+                
+                item_dcode = QTableWidgetItem(hres['dcode_str'])
+                item_dcode.setToolTip(hres['dcode_str'])
+                
+                self.hetero_table.setItem(row, 0, item_idx)
+                self.hetero_table.setItem(row, 1, item_elem)
+                self.hetero_table.setItem(row, 2, item_sym)
+                self.hetero_table.setItem(row, 3, item_shift)
+                self.hetero_table.setItem(row, 4, item_hits)
+                self.hetero_table.setItem(row, 5, item_span)
+                self.hetero_table.setItem(row, 6, item_std)
+                self.hetero_table.setItem(row, 7, item_dcode)
+                
+                bg_color = rank_colors.get(hres['sym_rank'], default_bg)
+                for col in range(self.hetero_table.columnCount()):
+                    it = self.hetero_table.item(row, col)
+                    if it:
+                        it.setBackground(bg_color)
+                        it.setForeground(Qt.black)
+
+            # Spalten 2 ("Exp. Data"), 3 ("90% CI") und 4 ("DP5q Fit") ausblenden, falls keine experimentellen Daten eingegeben wurden
+            has_exp_input = bool(exp_shifts)
+            self.table.setColumnHidden(2, not has_exp_input)
+            self.table.setColumnHidden(3, not has_exp_input)
+            self.table.setColumnHidden(4, not has_exp_input)
+
             self.current_preds = {
                 "CASCADE": pred_cascade,
                 "EST-NMR": pred_est_nmr,
@@ -1684,12 +1994,11 @@ class NMRApp(QMainWindow):
             if HAS_MATPLOTLIB:
                 self.update_spectrum()
                 
-            # Perform Auto-MAE Assignment if exp data provided
+            # Perform Auto-MAE Assignment & DP5q Score Reporting
             if exp_text and exp_shifts:
                 try:
                     mae_texts = []
                     for m_name, p_dict in self.current_preds.items():
-                        # Get predictions for all C atoms that have a prediction
                         atom_preds = []
                         for res in results_list:
                             val = p_dict.get(res['idx'], np.nan)
@@ -1701,7 +2010,6 @@ class NMRApp(QMainWindow):
                         unique_ranks_in_model = sorted(list(set([p['rank'] for p in atom_preds])), reverse=True)
                         
                         if len(exp_shifts) <= len(unique_ranks_in_model):
-                            # Symmetry-aware grouping
                             rank_groups = {}
                             for p in atom_preds:
                                 if p['rank'] not in rank_groups: rank_groups[p['rank']] = []
@@ -1714,7 +2022,6 @@ class NMRApp(QMainWindow):
                                 mae = sum(errors)/pairs
                                 mae_texts.append(f"{m_name}: {mae:.2f} ppm")
                         else:
-                            # 1-to-1 matching
                             p_vals = sorted([p['val'] for p in atom_preds], reverse=True)
                             pairs = min(len(exp_shifts), len(p_vals))
                             if pairs > 0:
@@ -1723,7 +2030,12 @@ class NMRApp(QMainWindow):
                                 mae_texts.append(f"{m_name}: {mae:.2f} ppm")
                                 
                     if mae_texts:
-                        self.mae_label.setText("Exp. MAE: " + " | ".join(mae_texts))
+                        mae_str = "Exp. MAE: " + " | ".join(mae_texts)
+                        if hasattr(self, 'current_dp5q_score') and self.current_dp5q_score > 0:
+                            sc = self.current_dp5q_score
+                            sc_label = "Very High" if sc >= 85 else ("Plausible" if sc >= 70 else ("Moderate" if sc >= 50 else "Low / Suspicious"))
+                            mae_str += f"   ||   DP5q Confidence: {sc:.1f}% ({sc_label})"
+                        self.mae_label.setText(mae_str)
                     else:
                         self.mae_label.setText("")
                 except Exception:

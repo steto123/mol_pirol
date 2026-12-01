@@ -1,6 +1,6 @@
-# Dokumentation der NMR 13C Prediction App
+# Dokumentation der NMR Prediction App (mol_pirol)
 
-Diese Applikation bietet eine grafische Oberfläche zur Vorhersage von 13C-NMR-Verschiebungen (Nuclear Magnetic Resonance) anhand von SMILES-Codes. Sie vereint drei unabhängige Vorhersagemethoden und aggregiert diese, um eine robuste Konsens-Schätzung und eine Fehlereinschätzung über die Spannweite bereitzustellen. 
+Diese Applikation bietet eine grafische Oberfläche zur Vorhersage von NMR-Verschiebungen (Nuclear Magnetic Resonance) anhand von SMILES-Codes. Sie vereint für ¹³C drei unabhängige Vorhersagemethoden (CASCADE, EST-NMR, DCode), aggregiert diese zu einer robusten Konsens-Schätzung und Unsicherheitsbewertung via Spannweite & DP5q und bietet darüber hinaus vollständige DCODE-Verschiebungsberechnungen für Heterokerne (¹¹B, ¹⁹F, ²⁹Si, ³¹P). 
 
 ## 1. Programmablaufplan (Flowchart)
 
@@ -160,20 +160,27 @@ Da im NMR-Experiment keine Aussage darüber existiert, welche gemessene Verschie
 
 ### 3.2 Eingabe und Vorverarbeitung
 
-Der Nutzer gibt eine kommagetrennte Liste von Verschiebungswerten ein, z.B.:
+Der Nutzer gibt eine Liste von Verschiebungswerten in das Eingabefeld ein. Die Eingabe unterstützt dabei sowohl einfache Zahlenlisten als auch reale NMR-Publikationsformate mit Multiplizitäten und Kopplungskonstanten:
 
-```
-128.4, 127.1, 115.0, 55.3, 21.8
-```
+1. **Reine Zahlenlisten:**
+   ```
+   128.4, 127.1, 115.0, 55.3, 21.8
+   ```
+2. **Peaks mit Multiplizitäten:**
+   ```
+   162.5 (d), 129.6 (d), 128.2 (d), 115.8 (s), 85.2 (t), 31.7 (m)
+   ```
+3. **Peaks mit C-F (oder Heterokern-) Kopplungskonstanten:**
+   ```
+   211.8, 162.5 (d, J = 246.9 Hz), 129.6 (d, J = 3.2 Hz), 128.2 (d, J = 8.1 Hz), 115.8, 115.6, 111.1, 85.2...
+   ```
 
-Intern werden die Werte wie folgt verarbeitet (`nmr_app.py`, Zeile ~1219):
-
-```python
-exp_shifts = [float(x.strip()) for x in exp_text.replace(';', ',').split(',') if x.strip()]
-exp_shifts.sort(reverse=True)   # Absteigend sortieren: 128.4 > 127.1 > 115.0 > ...
-```
-
-> **Wichtig:** Sowohl die experimentellen Werte als auch die berechneten Durchschnittsprognosen werden **immer absteigend sortiert** und dann paarweise verglichen. Dieses Verfahren – bekannt als *ordnungsbasiertes Matching* – ist die effizienteste und robusteste Methode für NMR-Spektren ohne vorherige Zuordnung (Referenzierung: Bally & Rablen, *J. Org. Chem.* 2011).
+Intern werden die Werte durch eine robuste Regex-Routine (`parse_experimental_peaks`) verarbeitet:
+- Extrahiert die chemische Verschiebung $\delta$ als Gleitkommazahl für Berechnungen, Auto-MAE und Spektren-Plot.
+- Parst optionale Multiplizitätsangaben (`s`, `d`, `t`, `q`, `m`, `dd`, `br s` etc.).
+- Extrahiert etwaige Kopplungskonstanten $J$ in Hertz.
+- Erhält die vollständige Notation zur formatierten Darstellung in der Spalte **`Exp. Data`** der Ergebnistabelle (z. B. `162.5 (d, J = 246.9 Hz)` oder `162.5 (d)`).
+- Toleriert Semikolons, beliebige Leerzeichen und einen abschließenden Satzpunkt.
 
 ---
 
@@ -376,3 +383,115 @@ Die Applikation berechnet automatisch physikochemische Basisdaten des eingegeben
 *   **Berechnete Werte**: Summenformel, exakte Molekülmasse, Anzahl der Atome (gesamt/schwer), rotierbare Bindungen, Ringanzahl (gesamt/aromatisch), LogP und TPSA.
 *   **Technik**: Nutzung der `rdkit.Chem.Descriptors` und `rdMolDescriptors` Module.
 *   **Berichtswesen**: Diese Daten werden beim HTML-Export automatisch in die Kopfzeile des Berichts übernommen.
+
+---
+
+## 4. DP5q: Quantilsregression & Maximum-Likelihood-Zuordnung
+
+### 4.1 Motivation und Hintergrund
+Herkömmliche Zuordnungen und Fehlermetriken wie der MAE gehen implizit von **Homoskedastizität** aus: Sie behandeln einen Fehler von 3 ppm bei einem aliphatischen Methylkohlenstoff ($sp^3$, z.B. bei 20 ppm) exakt gleich wie bei einem quartären Carbonylkohlenstoff ($sp^2$, z.B. bei 180 ppm). Chemisch gesehen ist ein 3-ppm-Fehler beim Methylkohlenstoff jedoch ein gravierender Ausreißer (oder Hinweis auf eine Fehlzuordnung), während er beim Carbonylkohlenstoff vollkommen im normalen Erwartungsbereich quantenchemischer oder ML-basierter Vorhersagen liegt.
+
+Die Methode **DP5q** (Kotlyarov, Howarth & Goodman, *Chemical Science* 2026) löst dieses Problem durch **Quantilsregression** und ersetzt teure DFT-Rechnungen durch schnelle, unsicherheitskalibrierte Machine-Learning-Modelle.
+
+### 4.2 Das Monotone Quantilsnetzwerk (`MonotonicResidualQuantileNet`)
+In `mol_pirol` ist das offizielle vortrainierte DP5q-Modell aus dem Projekt Revisor integriert (`models/dp5q_model.pt`, Kapselung in `dcode/dp5q_engine.py`). Das Modell wurde auf der umfassenden DCode/NMRShiftDB2-Datenbank trainiert und prognostiziert für jedes C-Atom simultan sieben geordnete Quantile:
+$$\tau \in \{0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95\}$$
+
+Durch eine strikte Delta-Parametrisierung über Softplus-Aktivierungen:
+$$q_{0.75} = q_{0.50} + \text{softplus}(\Delta_1), \quad q_{0.25} = q_{0.50} - \text{softplus}(\Delta_2), \quad \dots$$
+ist ein **Quantile Crossing** mathematisch unmöglich ($q_{0.05} < q_{0.10} < q_{0.25} < q_{0.50} < q_{0.75} < q_{0.90} < q_{0.95}$).
+
+#### Merkmalsvektoren & Robustheit:
+Liegt für ein C-Atom ein topologischer DCode-String vor (z.B. `C4rn@...`), wird dieser in einen 17-dimensionalen Merkmalsvektor übersetzt. Falls temporär kein DCode-String existiert, extrahiert die Engine die Merkmale (Hybridisierung, Aromatizität, Ringzugehörigkeit, Nachbarschaft zu Heteroatomen wie N, O, S, Halogenen) direkt und deterministisch aus der RDKit-Molekülgeometrie.
+
+---
+
+## 5. DCODE Heterokern-Berechnungen (¹¹B, ¹⁹F, ²⁹Si, ³¹P)
+
+### 5.1 Überblick und Datenbasis
+Neben der ¹³C-NMR-Prognose unterstützt `mol_pirol` die Vorhersage chemischer Verschiebungen von vier zentralen Heterokernen über den DCODE-Topologie-Algorithmus aus dem Projekt **DCODE-advanced**.
+
+Die Berechnung stützt sich auf kuratierte experimentelle DCODE-Datenbanken (`codes/`):
+* **¹¹B (Bor, $Z=5$):** `codes/dcode_11B.csv` (14.933 Resonanzen)
+* **¹⁹F (Fluor, $Z=9$):** `codes/dcode_19F.csv` (56.848 Resonanzen)
+* **²⁹Si (Silizium, $Z=14$):** `codes/dcode_29Si.csv` (2.089 Resonanzen)
+* **³¹P (Phosphor, $Z=15$):** `codes/dcode_31P.csv` (31.450 Resonanzen)
+
+### 5.2 Algorithmus & Konformerbehandlung
+1. **Adaptive Kraftfeld-Optimierung (MMFF94 / UFF):**
+   * Standard-Moleküle werden mit MMFF94 eingebettet und optimiert.
+   * Bei Vorhandensein von Bor (¹¹B) oder anderen Zentren, für die MMFF94 keine Parameter besitzt, schaltet die Konformer-Engine (`generate_boltzmann_conformers`) automatisch und nahtlos auf das **Universal Force Field (UFF)** um.
+2. **Topologie-Generierung pro Konformer:**
+   * Für jedes Konformer der Boltzmann-Verteilung wird die 6.0 Å Koordinationssphäre um das Heteroatom berechnet (`DCodeMol(single_conf_m, sorte=atomic_num)`).
+   * Wasserstoffatome bleiben für die exakte Sphärenberechnung erhalten.
+3. **Progressives Hash-Trimming (`calcshift`):**
+   * Exakte Übereinstimmung des DCode-Strings in der jeweiligen Kerndatenbank.
+   * Bei weniger Treffern wird der String iterativ an den Trennzeichen (`#`) gekürzt, bis mindestens `min_hashes` (Standard: 3) erreicht sind.
+   * Für große Trefferzahlen (> 50) erfolgt eine statistische Ausreißerbereinigung ($Z$-Score $\le 3\sigma$) und die Ermittlung von Median, 10 % getrimmter Mittelwert, Spannweite und Standardabweichung.
+4. **Boltzmann-Gewichtung & Symmetrie-Mittelung:**
+   * Die Verschiebungen aller Konformere werden anhand ihrer relativen Energien $\exp(-\Delta E / RT)$ gewichtet gemittelt.
+   * Bei aktiver Symmetrie-Mittelung (`use_symmetry=True`) fließen die Symmetriegruppen (Sym. Rank) auch in die Heterokern-Verschiebungen ein.
+
+### 5.3 Tabellendarstellung im GUI: Reiter "Heteronuclei (DCODE)"
+Befinden sich Heteroatome im Molekül, füllt die Anwendung den Reiter **`Heteronuclei (DCODE)`**:
+
+| Spalte | Beschreibung |
+|:---|:---|
+| **`Atom Index`** | RDKit 0-basierter Index des Heteroatoms. |
+| **`Element`** | Kernbezeichnung (z.B. `11B`, `19F`, `29Si`, `31P`). |
+| **`Sym. Rank`** | Topologisch-geometrischer Symmetrierang mit einheitlicher Pastell-Farbcodierung. |
+| **`DCODE Shift (ppm)`** | Boltzmann-gewichtete chemische Verschiebung. |
+| **`Hits`** | Anzahl gefundener experimenteller Datenbanktreffer auf der erreichten Kürzungsstufe. |
+| **`Span (ppm)`** | Spannweite der experimentellen Shift-Werte innerhalb des Treffer-Clusters. |
+| **`StdDev`** | Standardabweichung der experimentellen Treffer. |
+| **`DCode String`** | Vollständiger 6.0 Å Topologie-Code des Heteroatoms (mit Tooltip bei Mouseover). |
+
+* **Interaktives Highlighting:** Durch Anklicken einer Tabellenzeile im Heteronuklei-Reiter wird das entsprechende Heteroatom (sowie alle dazu äquivalenten Atome) sowohl im interaktiven **2D-SVG-View** als auch im **3D-WebEngine-Viewer** hervorgehoben.
+
+
+#### Berücksichtigung der Modelluneinigkeit (Spannweite):
+Die vorhergesagten Konfidenzbänder passen sich dynamisch an:
+* Weichen die Modelle stark voneinander ab ($\text{Spannweite} > 5.0\text{ ppm}$), weiten sich die Konfidenzbänder physikalisch plausibel auf.
+* Stimmen alle Modelle eng überein ($\text{Spannweite} < 1.0\text{ ppm}$), sind die Intervalle schmal und präzise.
+
+### 4.3 Symmetriebewusstes Maximum-Likelihood-Matching (Ungarischer Algorithmus)
+Statt der bisherigen einfachen Rangfolgen-Sortierung (die bei nah beieinanderliegenden Signalen anfällig für Vertauschungen ist) ermittelt die Applikation die Zuordnung über den **Ungarischen Algorithmus (Kuhn-Munkres)** (`scipy.optimize.linear_sum_assignment`).
+
+Dazu wird eine Kostenmatrix $C_{ij} = -\ln p(\delta_{\text{exp}, j} | \text{Atom}_i) + C_{\text{C-F}}$ minimiert, wobei $p$ die aus den Quantilen abgeleitete Wahrscheinlichkeitsdichte darstellt:
+1. Liegt $\delta_{\text{exp}}$ im 50%-Kern $[q_{0.25}, q_{0.75}]$, sind die basalen statistischen Kosten minimal.
+2. Liegt $\delta_{\text{exp}}$ im 90%-Konfidenzband $[q_{0.05}, q_{0.95}]$, sind die Kosten gering bis moderat.
+3. Liegt $\delta_{\text{exp}}$ außerhalb des 90%-Bandes, steigen die Kosten quadratisch bzw. linear mit dem Abstand stark an.
+4. Symmetriegruppen (Atome mit gleichem `sym_rank`) werden dabei als geschlossene Einheit optimal gematcht.
+
+#### Berücksichtigung experimenteller C-F Kopplungskonstanten ($C_{\text{C-F}}$):
+Befindet sich im Molekül ein oder mehrere Fluoratome, wird der topologische Bindungsabstand $d(\text{C}, \text{F})$ über den molekularen Konnektivitätsgraphen ermittelt. Sind im Eingabestring $J$-Kopplungskonstanten hinterlegt, steuern diese die Zuordnung physikalisch plausibel:
+- **$^1J(\text{C,F}) \ge 150\text{ Hz}$** $\rightarrow$ Eindeutig 1 Bindung ($d=1$ zum F, z. B. Fluor-Aromat C-F). Bei Zuordnung zu anderen C-Kernen erfolgt eine massive Penalisierung.
+- **$^2J(\text{C,F}) \approx 15 - 50\text{ Hz}$** $\rightarrow$ 2 Bindungen ($d=2$, *ortho*).
+- **$^3J(\text{C,F}) \approx 3 - 15\text{ Hz}$** $\rightarrow$ 2 bis 3 Bindungen ($d=2, 3$, *meta*).
+- **$^4J(\text{C,F}) \approx 0.5 - 3\text{ Hz}$** $\rightarrow$ 3 bis 4 Bindungen ($d=3, 4$, *para*).
+- **Reine Multiplizitäten (z. B. `162.5 (d)`):** Werden formatiert angezeigt und für die MAE-Berechnung genutzt; das Matching profitiert in diesem Fall von der quantilsbasierten chemischen Verschiebung.
+
+### 4.4 Ampelsystem & Tabellendarstellung
+Die Ergebnistabelle bietet dem Anwender eine unmittelbare visuelle Qualitätskontrolle:
+
+| Spalte | Anzeige | Bedeutung |
+|:---|:---:|:---|
+| **`Exp. Data`** | `128.4` (Farbe) | Zugeordneter experimenteller Messwert. Bei Ausreißern mit ⚠️ markiert. |
+| **`90% CI`** | `[126.8 - 130.2]` | Das theoretisch erwartete 90%-Konfidenzintervall $[q_{0.05}, q_{0.95}]$ für dieses Atom. |
+| **`DP5q Fit`** | 🟢 `98%` | **Optimal:** Liegt im inneren 50%-Kern $[q_{0.25}, q_{0.75}]$. |
+| | 🟡 `76%` | **Plausibel:** Liegt im 90%-Band, normale statistische Streuung. |
+| | 🔴 `14%` | **Ausreißer:** Außerhalb des 90%-Bandes. Verdacht auf Fehlzuordnung oder Isomer! |
+
+### 4.5 Globaler DP5q Confidence Score
+In der Statusleiste unterhalb der Tabelle wird neben den modellbezogenen MAE-Werten der globale Vertrauenswert angezeigt:
+```
+Exp. MAE: CASCADE: 1.82 ppm | EST-NMR: 2.10 ppm | DCode: 1.74 ppm  ||  DP5q Confidence: 94.2% (Very High)
+```
+* **$\ge 85\%$ (Very High):** Exzellente strukturelle und spektrale Übereinstimmung.
+* **$70 - 84\%$ (Plausible):** Gute Übereinstimmung, plausible Struktur.
+* **$50 - 69\%$ (Moderate):** Zweifelhafte Zuordnungen vorhanden; einzelne Peaks prüfen.
+* **$< 50\%$ (Low / Suspicious):** Signifikante Abweichungen; wahrscheinliche Fehlzuordnung oder falsches Isomer.
+
+### 4.6 Spektren-Viewer (`matplotlib`-Tab)
+* Um die vorhergesagten Peaks werden transparente **blaue Konfidenzbänder** (90%-CI) gezeichnet.
+* Eingegebene experimentelle Peaks werden als **grüne gepunktete Linien** direkt im Spektrum eingeblendet, sodass Diskrepanzen oder Übereinstimmungen auf einen Blick visuell erfassbar sind.

@@ -43,6 +43,11 @@ Output/
 # Test files
 test.csv
 scratch_*.py
+scratch/
+reports/
+toluol.csv
+toluol.html
+models/*_backup*.pt
 
 # Git
 *.orig
@@ -51,3 +56,4 @@ scratch_*.py
 Protokoll der Veränderungen.md
 ToDo.md
 ideen.md
+dp5d-notizen.md

@@ -106,7 +106,7 @@ def calcshift(dataframe,suchstring,index,dbid=0,min_hashes=3):
         Ich nehme eine Mindestlänge von Wert3 von 20 an
         """
         if len(wert3) > 50:
-            print("C- Atom Nummer: ", index)
+            # print("C- Atom Nummer: ", index)
 
             ### z-score Methode
 
@@ -141,8 +141,8 @@ def calcshift(dataframe,suchstring,index,dbid=0,min_hashes=3):
             if spannweite > 10:
                 median_wert = trimmed_mean(wert3_cleaned, 0.1)
 
-            print("Ausreißer:")
-            print(ausreißer)
+            # print("Ausreißer:")
+            # print(ausreißer)
 
     else:
         median_wert = -999

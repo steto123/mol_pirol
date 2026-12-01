@@ -1,5 +1,29 @@
 # Release Notes - NMR 13C Prediction App
 
+## Version 0.6 (2026-10-03)
+
+### DP5q: Quantilsregression & Symmetriebewusstes Maximum-Likelihood-Matching
+
+* **Monotone Residual-Quantilsregression** (`dcode/dp5q_engine.py`, `models/dp5q_model.pt`):
+    * Kompaktes PyTorch-Netzwerk (17 KB), trainiert auf 100.000 echten Kohlenstoff-Verschiebungen aus der DCode/NMRShiftDB2-Datenbank (`codes/v3_update_25_06_2026.csv`).
+    * Erfasst die chemische Heteroskedastizität (aliphatische vs. aromatische/Carbonyl-Kohlenstoffe) und prognostiziert für jedes Atom simultan 7 geordnete Quantile ($\tau \in [0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95]$) mit mathematischer Non-Crossing-Garantie.
+    * Dynamische Unsicherheitsanpassung über die Modell-Spannweite.
+* **Optimales Ungarisches Zuordnungsverfahren (Kuhn-Munkres)**:
+    * Ersetzt starres Rangordnungs-Matching durch symmetriebewusstes Maximum-Likelihood-Matching (`scipy.optimize.linear_sum_assignment`).
+    * Verhindert Signalvertauschungen bei eng beieinanderliegenden Peaks.
+* **Erweiterte UI-Tabelle (10 Spalten)**:
+    * **`90% CI`**: Direktes Ablesen des erwarteten $90\%$-Konfidenzintervalls $[q_{0.05}, q_{0.95}]$ für jedes Atom (auch vor Eingabe experimenteller Daten).
+    * **`DP5q Fit`**: Prozentualer atomarer Fit mit intuitivem Ampelsystem (🟢 Optimal im 50%-Kern, 🟡 Plausibel im 90%-Band, 🔴 Ausreißer außerhalb des 90%-Bandes).
+    * **`Exp. Data`**: Angepasste Farbkodierung mit Warn-Icon `⚠️` bei Ausreißern.
+* **Globaler DP5q Confidence Score**:
+    * Anzeige in der Statusleiste: z.B. `Exp. MAE: ... || DP5q Confidence: 94.2% (Very High)`.
+* **Spektren-Viewer (`matplotlib`)**:
+    * Visuelle Einblendung transparenter 90%-Konfidenzbänder um die berechneten Peaks und grüne gepunktete Linien für experimentelle Messwerte.
+* **Report-Export**:
+    * CSV- und HTML-Export vollständig auf 10 Spalten inklusive CI und Fit erweitert.
+
+---
+
 ## Version 0.5 (2026-06-17)
 
 ### Symmetrie-Ranking: Grundlegend überarbeiteter Algorithmus

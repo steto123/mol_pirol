@@ -109,7 +109,7 @@ def calculate_symmetry_ranks(mol: Chem.Mol, m_3d: Chem.Mol | None = None,
     num_at = mol.GetNumAtoms()
 
     # 1. Rotierbare Bindungen finden (Einfachbindungen, Nicht-Ring, zwischen Schweratomen)
-    rot_smarts = Chem.MolFromSmarts('[!$(*#*)&!D1]-&!@[!$(*#*)&!D1]')
+    rot_smarts = Chem.MolFromSmarts('[!D1]-&!@[!D1]')
     rot_matches = mol.GetSubstructMatches(rot_smarts)
     rot_bonds = [mol.GetBondBetweenAtoms(a, b).GetIdx() for a, b in rot_matches]
 
