@@ -24,8 +24,11 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "nmr_app.py";           DestDir: "{app}"; Flags: ignoreversion
 Source: "symmetry_ranking.py";  DestDir: "{app}"; Flags: ignoreversion
 Source: "symmetry_tester.py";   DestDir: "{app}"; Flags: ignoreversion
+Source: "config.txt";           DestDir: "{app}"; Flags: ignoreversion
 Source: "Start_NMR_App.bat";    DestDir: "{app}"; Flags: ignoreversion
 Source: "Start_Symmetry_Tester.bat"; DestDir: "{app}"; Flags: ignoreversion
+Source: "start.bat";            DestDir: "{app}"; Flags: ignoreversion
+Source: "Diagnostic.bat";       DestDir: "{app}"; Flags: ignoreversion
 
 ; ---- Icons ----
 Source: "app_icon.png";         DestDir: "{app}"; Flags: ignoreversion
@@ -36,16 +39,17 @@ Source: "README.md";            DestDir: "{app}"; Flags: ignoreversion
 Source: "Documentation.md";     DestDir: "{app}"; Flags: ignoreversion
 Source: "RELEASE_NOTES.md";     DestDir: "{app}"; Flags: ignoreversion
 Source: "INSTALL_DE_EN.md";     DestDir: "{app}"; Flags: ignoreversion
+Source: "LICENSE";              DestDir: "{app}"; Flags: ignoreversion
 
 ; ---- Modelle & Daten ----
 ; Exclude git and dev artifacts
-Source: "models\*";   DestDir: "{app}\models";  Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "codes\*";    DestDir: "{app}\codes";   Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "models\*";   DestDir: "{app}\models";  Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "__pycache__,*.pyc,*.pyo,*_backup*.pt"
+Source: "codes\*";    DestDir: "{app}\codes";   Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "v3_update_25_06_2026.csv"
 Source: "ketcher\*";  DestDir: "{app}\ketcher"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "dcode\*";    DestDir: "{app}\dcode";   Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "dcode\*";    DestDir: "{app}\dcode";   Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "__pycache__,*.pyc,*.pyo"
 
 ; ---- Portable Python-Umgebung ----
-Source: "NMR_App_Portable\python\*"; DestDir: "{app}\portable_python"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "portable_python\WPy64-31180\python-3.11.8.amd64\*"; DestDir: "{app}\portable_python\WPy64-31180\python-3.11.8.amd64"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "__pycache__,*.pyc,*.pyo"
 
 
 [Dirs]
