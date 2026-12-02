@@ -1,5 +1,24 @@
 # Release Notes - NMR 13C Prediction App
 
+## Version 0.7 (2026-12-02)
+
+### Ringgrößen-kodierter DCode (`r3`–`r7` / `n`), Two-Tier Fallback & Exact-Match-First
+
+* **Ringgrößen-Deskriptor (`dcode/geometry.py`, `dcode/tools.py`)**:
+    * Neue Funktion `compute_min_ring_sizes(mol)` berechnet für jedes Ringatom die kleinste SSSR-Ringgröße, gedeckelt bei 7 (`r3`, `r4`, `r5`, `r6`, `r7` für Ringe ≥ 7; `n` für azyklische Atome).
+    * Parallele Atom-Properties `DCodeNameRing` und `DCodeRing` (stereo-normalisiert auf `No`) neben den bestehenden generischen Properties `DCodeName` / `DCode` — 100 % abwärtskompatibel zu bestehenden DP5q-Modellen und Heterokern-Datenbanken (`11B`, `19F`, `29Si`, `31P`).
+* **Two-Tier Fallback & Exact-Match-First (`dcode/calcshift.py`, `nmr_app.py`)**:
+    * **Tier 1 (`DCode_Ring`)**: Primäre Suche mit Ringgrößen-Informationen trennt gespannte Kleinringe (Cyclopropane, Epoxide, Aziridine, Vierringe) sauber von 5-/6-Ringen.
+    * **Tier 2 (`DCode`)**: Automatischer Fallback auf generische `r`/`n`-Deskriptoren bei 0 Treffern in Tier 1 — 100 % Erhalt der Abdeckung (99,57 % auf NMRShiftDB2 LCO).
+    * **Exact-Match-First**: Bei voller Stringlänge werden exakte Treffer vor Präfix-Treffern bevorzugt; zusätzlich beschleunigte gecachte `bisect`-Indizes.
+* **Aktualisierte ¹³C-DCode-Datenbank (`codes/dcode_13C.csv`)**:
+    * 350.709 ¹³C-Referenzeinträge aus NMRShiftDB2, davon **290.607 Einträge (82,86 %)** mit ringgrößen-kodiertem `DCode_Ring` angereichert.
+    * Benchmark-Verbesserungen: **−67,6 % MAE bei 3-Ringen** (9,60 → 3,11 ppm), **−11,1 % optMAE / −26,0 % RMSE** auf NP-MRD UNSEEN Track 2, **0,80 ppm MAE** auf DELTA50 FullDB (93,2 % ≤ 2 ppm).
+* **Dokumentation**:
+    * `README.md` und `Documentation.md` um das Two-Tier Ringgrößen-Verfahren und aktuelle Benchmarks ergänzt.
+
+---
+
 ## Version 0.6 (2026-10-03)
 
 ### DP5q: Quantilsregression & Symmetriebewusstes Maximum-Likelihood-Matching

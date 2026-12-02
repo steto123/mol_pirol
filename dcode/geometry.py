@@ -47,61 +47,77 @@ def Hda(mol):
 # den DCodeNamen nach den regeln festlegen
 
 
+def compute_min_ring_sizes(mol):
+    """
+    Ermittelt die kleinste Ringgröße pro Atom aus dem SSSR (mol.GetRingInfo().AtomRings()),
+    gekappt bei 7 (r3, r4, r5, r6, r7 für Ringe >= 7; 0 für azyklische Atome).
+    """
+    ri = mol.GetRingInfo()
+    atom_min_ring = {}
+    for ring in ri.AtomRings():
+        rlen = len(ring)
+        for aidx in ring:
+            if aidx not in atom_min_ring or rlen < atom_min_ring[aidx]:
+                atom_min_ring[aidx] = rlen
+    return {aidx: min(rlen, 7) for aidx, rlen in atom_min_ring.items()}
+
+
 def DCodeName(mol, info=False):
+    atom_min_ring = compute_min_ring_sizes(mol)
+
     for atom in mol.GetAtoms():
-        if (atom.GetAtomicNum() >1):
-            NameString=""
-            ringgroesse=""
+        if (atom.GetAtomicNum() > 1):
+            NameString = ""
+            NameStringRing = ""
+            atom_index = atom.GetIdx()
             # für Debug Zwecke
-            if info:
-                debugname=""
-                atom_index=atom.GetIdx()
-                if atom.GetAtomicNum()==6:
-                   debugname=str(atom_index)
-            ##      
-            symbolE=atom.GetSymbol()
-            EValenz=str(len(atom.GetNeighbors()))  # Die Anzahl der Nachbarn anstelle expliziter Valenz
-            ring_string="n" # n für nicht in einem Ring
+            debugname = ""
+            if info and atom.GetAtomicNum() == 6:
+                debugname = str(atom_index)
+
+            symbolE = atom.GetSymbol()
+            EValenz = str(len(atom.GetNeighbors()))  # Die Anzahl der Nachbarn anstelle expliziter Valenz
+            ring_string = "n"  # n für nicht in einem Ring
+            ring_size_string = "n"
             if atom.IsInRing():
-                '''atom_index=atom.GetIdx()
-                # Hole die Ringinformationen
-                ring_info = mol.GetRingInfo()
-                # Überprüfen, ob das Atom im Ring ist
-                for ring in ring_info.BondRings():
-                    # es gibt Fälle da klappt das nicht, dann gibt es nur ein r
-                    if atom_index in ring:
-                        ringgroesse=str(len(ring))
-                ring_string="r"+ringgroesse
-                '''
-                ring_string="r"  #r für in einem Ring
-            chiral_symbol="No"
-            chiral_tag=f"{atom.GetChiralTag()}"
-            if chiral_tag =='CHI_TETRAHEDRAL_CCW' : 
-                chiral_symbol ='CC'    # sollte S sein, ist mir aber sicherer so
-            if chiral_tag =='CHI_TETRAHEDRAL_CW' : 
-                chiral_symbol ='CW'     # das sollte R sein
-            if chiral_tag =='CHI_ALLENE' : 
-                chiral_symbol ='Al'     # Allen          
-            if chiral_tag =='CHI_TETRAHEDRAL' : 
-                chiral_symbol ='Tt'     
-            if chiral_tag =='CHI_OCTAHEDRAL' : 
-                chiral_symbol ='Ot'  
-            if chiral_tag =='CHI_OTHER' : 
-                chiral_symbol ='Oh'    
-            if chiral_tag =='CHI_SQUAREPLANAR' : 
-                chiral_symbol ='Sp' 
-            if chiral_tag =='CHI_TRIGONALBIPYRAMIDAL' : 
-                chiral_symbol ='Bp' 
+                ring_string = "r"  # r für in einem Ring (Tier 2 generisch)
+                min_r = atom_min_ring.get(atom_index, 7)
+                ring_size_string = f"r{min_r}"  # r3..r7 (Tier 1 Ringgröße)
+
+            chiral_symbol = "No"
+            chiral_tag = f"{atom.GetChiralTag()}"
+            if chiral_tag == 'CHI_TETRAHEDRAL_CCW':
+                chiral_symbol = 'CC'    # sollte S sein, ist mir aber sicherer so
+            if chiral_tag == 'CHI_TETRAHEDRAL_CW':
+                chiral_symbol = 'CW'     # das sollte R sein
+            if chiral_tag == 'CHI_ALLENE':
+                chiral_symbol = 'Al'     # Allen
+            if chiral_tag == 'CHI_TETRAHEDRAL':
+                chiral_symbol = 'Tt'
+            if chiral_tag == 'CHI_OCTAHEDRAL':
+                chiral_symbol = 'Ot'
+            if chiral_tag == 'CHI_OTHER':
+                chiral_symbol = 'Oh'
+            if chiral_tag == 'CHI_SQUAREPLANAR':
+                chiral_symbol = 'Sp'
+            if chiral_tag == 'CHI_TRIGONALBIPYRAMIDAL':
+                chiral_symbol = 'Bp'
+
             if info:
-                NameString=debugname+symbolE+EValenz+ring_string+chiral_symbol #debug name
+                NameString = debugname + symbolE + EValenz + ring_string + chiral_symbol
+                NameStringRing = debugname + symbolE + EValenz + ring_size_string + "No"
             else:
-                NameString=symbolE+EValenz+ring_string+chiral_symbol
-        if (atom.GetAtomicNum()==1):
-            NameString="H"
-        
-        # Codenamen setzen
+                NameString = symbolE + EValenz + ring_string + chiral_symbol
+                # Tier-1 Ring-Code konsistent stereo-normalisiert ('No') wie dcode_database.db
+                NameStringRing = symbolE + EValenz + ring_size_string + "No"
+        if (atom.GetAtomicNum() == 1):
+            NameString = "H"
+            NameStringRing = "H"
+
+        # Codenamen setzen (DCodeName bleibt 100% abwärtskompatibel; DCodeNameRing für Tier 1)
         atom.SetProp("DCodeName", NameString)
-        
+        atom.SetProp("DCodeNameRing", NameStringRing)
+
     return mol
 
 ## Entfernungberechnung und Sortierung

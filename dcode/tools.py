@@ -21,18 +21,23 @@ def DCodeMol(mol, sorte=6):
          # komplette Code generieren für C- Atome als Standard für Sorte = 6 
          # es können aber auch andere Sorten übergeben werden - für die Zukunft
         if (atom.GetAtomicNum()==sorte):
-            dname=atom.GetProp("DCodeName") # Startwert
-            completDcode=f"{dname}@"  # String zur Bildung des DCodes mit Startwert für das betractete Atom
+            dname=atom.GetProp("DCodeName") # Startwert (generisch r/n)
+            has_ring_prop = atom.HasProp("DCodeNameRing")
+            dname_ring = atom.GetProp("DCodeNameRing") if has_ring_prop else dname
+            completDcode=f"{dname}@"  # String zur Bildung des DCodes mit Startwert für das betrachtete Atom
+            completDcodeRing=f"{dname_ring}@"
             index=atom.GetIdx()
             entfernungen_liste = berechne_entfernungen(mol, index)
-            for index, entfernung in entfernungen_liste:
-                  atom2=mol.GetAtomWithIdx(index)
-                  #print(f"Atom Index: {index}, Typ: {atom.GetSymbol()} Entfernung: {entfernung:.2f}") # zum Debuggen
+            for idx2, entfernung in entfernungen_liste:
+                  atom2=mol.GetAtomWithIdx(idx2)
                   if (entfernung<6):
-                       dname=atom2.GetProp("DCodeName")
-                       completDcode=completDcode + dname +"#"
-            #print(f"Der Code für Atom {atom.GetIdx()} lautet: {completDcode}")
+                       dname2=atom2.GetProp("DCodeName")
+                       completDcode=completDcode + dname2 +"#"
+                       if has_ring_prop and atom2.HasProp("DCodeNameRing"):
+                           completDcodeRing=completDcodeRing + atom2.GetProp("DCodeNameRing") +"#"
             atom.SetProp("DCode", completDcode)
+            if has_ring_prop:
+                atom.SetProp("DCodeRing", completDcodeRing)
     return mol
 
 

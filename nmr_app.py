@@ -396,9 +396,16 @@ def predict_dcode_boltzmann(m, b_weights, codes_df_input, min_hashes=3, atomic_n
         for atom in single_conf_m.GetAtoms():
             if atom.GetAtomicNum() == atomic_num and atom.HasProp('DCode'):
                 codestring = atom.GetProp('DCode')
-                verschiebung, treffer, _, sp, std = calcshift(codes_df_input, codestring, atom.GetIdx(), min_hashes=min_hashes)
+                codestring_ring = atom.GetProp('DCodeRing') if atom.HasProp('DCodeRing') else None
+                verschiebung, treffer, _, sp, std = calcshift(
+                    codes_df_input,
+                    codestring,
+                    atom.GetIdx(),
+                    min_hashes=min_hashes,
+                    suchstring_ring=codestring_ring,
+                )
                 
-                details_dict[atom.GetIdx()]['dcode_str'] = codestring
+                details_dict[atom.GetIdx()]['dcode_str'] = codestring_ring or codestring
                 if treffer > details_dict[atom.GetIdx()]['hits']:
                     details_dict[atom.GetIdx()]['hits'] = treffer
                     details_dict[atom.GetIdx()]['span'] = sp if sp != -999 else np.nan

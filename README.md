@@ -33,7 +33,7 @@ All computation runs **locally and offline** — no internet connection or cloud
 |:---|:---|:---:|:---:|
 | **CASCADE** | Graph Neural Network (TensorFlow/Keras) | ✅ Internal | ✅ |
 | **EST-NMR** | 3D PyTorch Neural Network | ✅ 10 × MMFF94 | ✅ (Boltz variant) |
-| **DCode** | Topology-Code Database Lookup | ✅ 10 × MMFF94 | ✅ |
+| **DCode** | Topology-Code Database Lookup (Two-Tier `r3–r7 → r`, Exact-Match-First) | ✅ 10 × MMFF94 | ✅ |
 
 All three methods generate up to 10 conformers via RDKit/MMFF94, weight their contributions using a Boltzmann distribution ($e^{-\Delta E / RT}$), and report the ensemble-averaged chemical shift per carbon atom.
 

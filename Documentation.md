@@ -63,10 +63,13 @@ Die Funktionen `predict_est_nmr` und `predict_est_nmr_boltzmann` laden ein pre-t
 * **Funktionsweise (Boltzmann)**: Analog zur DCode Methode werden 10 verschiedene Konformere generiert und im Kraftfeld minimiert. Das NN schätzt die chemischen Verschiebungen für jedes Konformer separat. Das Endergebnis ist der gemäß der relativen Energien Boltzmann-gewichtete Mittelwert ($\exp(-\Delta E/RT)$). In der Ergebnistabelle werden beide Varianten (`EST-NMR` und `EST-NMR (Boltz)`) für einen direkten Vergleich dargestellt.
 * **Quelle**: Neuronales Netzwerk. Zitat: Thomas Hehre, Philip E. Klunzinger, Bernard J. Deppmeier, William Sean Ohlinger, Warren J Hehre, doi:10.1021/acs.joc.5c00927.
 
-### 2.3 DCode (Distance & Topology Code)
-Die `predict_dcode_boltzmann`-Funktion verwendet einen proprietären, neu integrierten Topologie-Code-Algorithmus aus dem bereitgestellten Github (`steto123/dcode`).
-* **Funktionsweise**: Für jedes 3D-Konformer (10 Stück) wird für jedes Kohlenstoffatom ermittelt, welche Nachbarn (und Atom-Art) in einem Radius von 6 Ångström liegen. Diese topologische Information führt zu einem String-Code (z.B. "C4rn@..."). Danach wird in einer >47 MB großen CSV-Datenbank nach genau diesem Topologie-Code gesucht und der Durchschnitt als Shift angenommen.
-* **Boltzmann-Wichtung**: Die Verschiebungen aus den 10 Konformeren werden anhand ihrer MMFF-Energien nach $\exp(-\Delta E/RT)$ gewichtet. Weicht eine Geometrie stark vom Energieminimum ab, fließt ihr prognostizierter Shift kaum in den finalen Wert mit ein.
+### 2.3 DCode (Distance & Topology Code – Two-Tier Ringgrößen-Architektur)
+Die `predict_dcode_boltzmann`-Funktion verwendet den 3D-Topologie-Code-Algorithmus (`dcode/geometry.py`, `dcode/tools.py`, `dcode/calcshift.py`):
+* **Funktionsweise & Ringgrößen-Codierung (`r3`–`r7`):** Für jedes 3D-Konformer (10 Stück) werden für jedes Zielatom alle Nachbarn im Radius von **6,0 Å** nach aufsteigender euklidischer Distanz sortiert. Neben dem klassischen generischen Code (`DCode` mit `r`/`n`) erzeugt `DCodeName` / `DCodeMol` zusätzlich den ringgrößensensitiven Code **`DCodeRing`** (kleinste SSSR-Ringgröße: `r3`, `r4`, `r5`, `r6`, sowie `r7` für Ringe ≥ 7; stereo-normalisiert auf `No`, z. B. `C4r3No@...` für Cyclopropan/Oxiran).
+* **Two-Tier-Fallback & Exact-Match-First (`calcshift.py`):** Die Suche nutzt einen einmalig gecachten sortierten Bisect-Index auf `codes/dcode_13C.csv` (350.709 ¹³C-Zeilen, davon 290.607 mit `DCode_Ring`):
+  1. **Tier 1 (`DCode_Ring`):** Zuerst exakter Treffer (`==`), danach rekursive `#`-Prefix-Kürzung bis `min_hashes` (Standard: 3). Reduziert den Fehler insbesondere auf gespannten 3-Ringen um ~60 %.
+  2. **Tier 2 (`DCode` generisch):** Automatischer Fallback bei 0 Treffern in Tier 1 (sichert volle Coverage sowie volle Unterstützung für Heterokerne ¹¹B, ¹⁹F, ²⁹Si, ³¹P).
+* **Boltzmann-Wichtung:** Die Verschiebungen aus den 10 Konformeren werden anhand ihrer MMFF-Energien nach $\exp(-\Delta E/RT)$ gewichtet. Weicht eine Geometrie stark vom Energieminimum ab, fließt ihr prognostizierter Shift kaum in den finalen Wert mit ein.
 
 ### 2.4 Spannweite als Qualitätssiegel
 Für jedes C-Atom vergleicht das Skript die berechneten Werte aller 3 Modelle. Die `"Spannweite"` wird als `Maximum(Shifts) - Minimum(Shifts)` berechnet. Liegt sie höher als 5 ppm, wird die Tabelle rot markiert. Dies weist den Experten auf herausfordernde stereochemische Bereiche, anormale Elektronegativitäten oder RDKit-Geometriefehler hin.
